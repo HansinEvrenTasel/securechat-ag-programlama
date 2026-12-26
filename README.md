@@ -116,11 +116,9 @@ Tüm ölçümler: [docs/olcum-sonuclari.md](docs/olcum-sonuclari.md)
 
 ## Projeyi Geliştirenler
 
-| Geliştirici | Alan |
-|---|---|
-| Ayhan Dalkıran | Sunucu |
-| Ömer Faruk Türkdoğdu | Mobil istemci |
-| Hansın Evren Taşel | Paket yapısı ve protokol |
+- Ayhan Dalkıran
+- Hansın Evren Taşel
+- Ömer Faruk Türkdoğdu
 
 ## Lisans
 
