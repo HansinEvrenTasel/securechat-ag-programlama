@@ -1,0 +1,56 @@
+@startuml 06-offline-delivery
+!include _style.iuml
+title 06 - Delivering Messages Received While Offline
+autonumber
+
+actor Bob
+participant "Bob's\nClient" as B
+participant "Server" as S
+database "Database" as DB
+
+note over B, S
+  Starts right after LOGIN_OK (see 02).
+  Messages were stored with delivered_at = NULL (see 03, 04, 05).
+  Broadcasts are only stored for offline users when
+  BroadcastToOfflineUsers is on (see 05).
+end note
+
+S -> DB : SELECT m.*, r.wrapped_key\nFROM messages m JOIN message_recipients r\nWHERE r.recipient_id = bob AND r.delivered_at IS NULL\nORDER BY m.created_at
+DB --> S : pending messages
+
+alt no pending messages
+  S --> B : PENDING {count: 0}
+else n pending messages
+  S --> B : PENDING {count: n}
+  loop for each pending message, oldest first
+    S -> B : DELIVER {msgId, from, type, groupId?,\nC, iv, wrappedKey, sig, timestamp, h}
+    opt sender's certificate not cached
+      B -> S : GET_CERT {from}
+      S --> B : CERT {from, certPem}
+    end
+    B -> B : verify hash + sig, unwrap K, decrypt
+    alt a check or the decryption failed
+      B -> B : keep an "unreadable" placeholder
+    end
+    B -> B : save to local history (skip msgIds already saved)
+    B -> S : ACK {msgId}
+    S -> DB : UPDATE message_recipients\nSET delivered_at = now()\nWHERE message_id = msgId AND recipient_id = bob
+    opt no recipient of msgId is pending any more
+      S -> DB : SET ciphertext, iv, signature,\nwrapped_key = NULL (content_hash is kept)
+    end
+  end
+  B --> Bob : messages appear in their chats\nwith unread counts
+end
+
+note right of S
+  If the connection drops before an ACK,
+  delivered_at stays NULL and the message is
+  sent again at the next login. The client
+  ignores msgIds it has already shown.
+
+  After a move to a new device (see 10), messages
+  still pending were wrapped for the old key:
+  they arrive as "unreadable" and are ACKed.
+end note
+
+@enduml

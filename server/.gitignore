@@ -1,0 +1,7 @@
+bin/
+obj/
+*.user
+.vs/
+# Runtime data: CA private key and certificate
+data/
+.env

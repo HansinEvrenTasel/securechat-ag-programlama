@@ -1,0 +1,413 @@
+@startuml 07-class-diagram
+!include _style.iuml
+title 07 - Class Diagram
+hide empty members
+skinparam linetype ortho
+
+package "protocol (SecureChat.Protocol in C#, lib/core in Dart)" as protocol {
+  enum PacketType {
+    .. client -> server requests ..
+    REGISTER
+    ENROLL_DEVICE
+    LOGIN
+    LOGOUT
+    GET_CERT
+    GET_CERTS
+    CREATE_GROUP
+    GET_GROUPS
+    GET_GROUP_MEMBERS
+    GET_USERS
+    SEND_DIRECT
+    SEND_GROUP
+    SEND_BROADCAST
+    ACK
+    .. server -> client responses ..
+    REGISTERED
+    DEVICE_ENROLLED
+    LOGIN_OK
+    CERT
+    CERTS
+    GROUP_CREATED
+    GROUPS
+    MEMBERS
+    USERS
+    SENT
+    ERROR
+    .. server -> client pushes ..
+    DELIVER
+    PENDING
+  }
+
+  enum MessageType {
+    DIRECT
+    GROUP
+    BROADCAST
+  }
+
+  class Packet {
+    +type : PacketType
+    +payload : JSON
+    +requestId : String?
+  }
+
+  class SendMessageRequest {
+    +messageId : UUID
+    +target : String
+    +ciphertext : byte[]
+    +iv : byte[]
+    +wrappedKeys : Map<String, byte[]>
+    +certFingerprints : Map<String, String>
+    +signature : byte[]
+    +timestamp : long
+  }
+  note bottom of SendMessageRequest
+    target: username, group id or "*".
+    wrappedKeys includes the sender.
+    certFingerprints has the same keys:
+    the certificate each key was made for.
+  end note
+
+  class CertificateFingerprint <<static>> {
+    +compute(certificatePem) : String
+  }
+  note bottom of CertificateFingerprint
+    SHA-256 of the DER bytes, lowercase hex.
+    Dart: ParsedCertificate.fingerprint.
+  end note
+
+  class DeliverMessage {
+    +messageId : UUID
+    +from : String
+    +type : MessageType
+    +target : String
+    +ciphertext : byte[]
+    +iv : byte[]
+    +wrappedKey : byte[]
+    +signature : byte[]
+    +timestamp : long
+    +contentHash : String
+  }
+
+  class FrameCodec <<static>> {
+    +write(stream, packet : Packet)
+    +read(stream) : Packet
+  }
+  note bottom of FrameCodec
+    Length-prefixed frames over TLS:
+    [4-byte length][JSON body].
+    Dart: FrameCodec.encode + FrameDecoder.
+  end note
+
+  class MessageCrypto <<static>> {
+    +encrypt(plaintext, recipients : Map<String, RSAPublicKey>) : EncryptedPayload
+    +decrypt(privateKey, wrappedKey, ciphertext, iv) : String
+  }
+
+  class EncryptedPayload {
+    +ciphertext : byte[]
+    +iv : byte[]
+    +wrappedKeys : Map<String, byte[]>
+  }
+
+  class MessageSigning <<static>> {
+    +buildSignedData(type, target, ciphertext, iv, timestamp) : byte[]
+    +sign(privateKey, data) : byte[]
+    +verify(publicKey, data, signature) : bool
+    +contentHash(ciphertext, iv) : String
+  }
+
+  class ErrorCodes <<static>> {
+    BAD_REQUEST, NOT_AUTHENTICATED,
+    ALREADY_AUTHENTICATED, USERNAME_TAKEN,
+    SERVER_FULL,
+    INVALID_CSR, AUTH_FAILED, USER_NOT_FOUND,
+    GROUP_NOT_FOUND, NOT_A_MEMBER, KEYS_MISMATCH,
+    MEMBERS_CHANGED, CERT_CHANGED,
+    BAD_SIGNATURE, DUPLICATE_ID,
+    LOGGED_IN_ELSEWHERE, DEVICE_REPLACED,
+    INTERNAL_ERROR
+  }
+
+  Packet --> PacketType
+  DeliverMessage --> MessageType
+  MessageCrypto ..> EncryptedPayload : creates
+}
+
+package "client (Flutter, mobile/lib)" as client {
+  class ChatClient {
+    +host : String
+    +port : int
+    +caPem : String
+    +scope : String
+    +status : ConnectionStatus
+    +statusChanges : Stream<ConnectionStatus>
+    +events : Stream<ClientEvent>
+    +register(username, password)
+    +enrollDevice(username, password)
+    +login(username, password)
+    +logout()
+    +listUsers() : List<String>
+    +refreshGroups()
+    +startChat(user) : String
+    +createGroup(name, members) : String
+    +sendText(chatId, text)
+    +resend(message : StoredMessage)
+    -onPush(packet : Packet)
+    -handleDeliver(m : DeliverMessage)
+    -verifySender(user, signedData, signature) : bool
+    -transmit(m : StoredMessage)
+    -onConnectionLost()
+  }
+  note right of ChatClient
+    One per server the user is signed in to.
+    Reconnects with backoff; stops on
+    AUTH_FAILED, DEVICE_REPLACED or
+    LOGGED_IN_ELSEWHERE. Caches other users'
+    certificates; refetches one after
+    CERT_CHANGED or a failed signature.
+  end note
+
+  class ChatConnection {
+    -socket : SecureSocket
+    +connect(certificatePem?, privateKeyPem?)
+    +request(type, payload) : Packet
+    +send(type, payload)
+    +pushes : Stream<Packet>
+    +close()
+  }
+
+  class KeyStore {
+    +scope : String
+    +save(identity : Identity, password)
+    +unlock(username, password) : Identity?
+    +delete(username)
+  }
+  note bottom of KeyStore
+    Platform secure storage, one entry per
+    server (scope) and user. Private key
+    sealed with PBKDF2-SHA256 -> AES-256-GCM.
+  end note
+
+  class Identity {
+    +username : String
+    +certificatePem : String
+    +privateKeyPem : String
+  }
+
+  class CertVerifier {
+    -ca : ParsedCertificate
+    +verify(pem, expectedUsername) : ParsedCertificate
+  }
+
+  class LocalDb {
+    +open(username, scope) : LocalDb
+    +upsertChat(id, kind, title, members?)
+    +chats() : List<Chat>
+    +insertMessage(m : StoredMessage) : bool
+    +setStatus(messageId, status)
+    +messages(chatId) : List<StoredMessage>
+  }
+  note bottom of LocalDb
+    SQLite per server and user. The only copy
+    of the chat history: the server drops
+    content once every recipient has ACKed.
+  end note
+
+  class SessionsController {
+    +login(serverId, username, password, remember, newDevice)
+    +register(serverId, username, password, remember)
+    +restoreAll()
+    +restore(serverId)
+    +logout(serverId, forget)
+  }
+
+  class ServersNotifier {
+    +add(name, host, port, caPem) : String
+    +update(server : ServerProfile)
+    +remove(id)
+    +select(id)
+  }
+
+  class ServerProfile {
+    +id : String
+    +name : String
+    +host : String
+    +port : int
+    +caPem : String
+  }
+
+  class ServerConfigFile {
+    +name : String?
+    +host : String
+    +port : int
+    +caPem : String
+    +tryParse(text) : ServerConfigFile?
+  }
+
+  class RememberStore {
+    +save(username, password)
+    +load() : (username, password)?
+    +clear()
+  }
+
+  class "UI screens" as Screens
+  note bottom of Screens
+    AppShell, LoginScreen, HomeScreen,
+    ChatScreen, NewChatScreen, NewGroupScreen,
+    ServerSettingsScreen, SettingsScreen.
+    Watch Riverpod providers.
+  end note
+
+  Screens --> SessionsController
+  Screens --> ServersNotifier
+  SessionsController "1" *-- "0..*" ChatClient : one per server
+  SessionsController ..> RememberStore
+  SessionsController ..> ServerProfile
+  ServersNotifier "1" o-- "0..*" ServerProfile
+  ServersNotifier ..> ServerConfigFile : import
+  ChatClient *-- ChatConnection
+  ChatClient *-- KeyStore
+  ChatClient *-- CertVerifier
+  ChatClient *-- LocalDb
+  KeyStore ..> Identity
+}
+
+package "server (SecureChat.Server)" as server {
+  class ChatServer <<BackgroundService>> {
+    +LocalEndPoint : IPEndPoint
+    +StartAsync()
+    +StopAsync()
+    #ExecuteAsync() : accept loop
+  }
+
+  class ClientSession {
+    +Username : String?
+    +ClientCertificate : X509Certificate2?
+    +RunAsync()
+    +SendAsync(packet : Packet)
+    +Close()
+    -HandleAsync(packet : Packet) : bool
+  }
+  note bottom of ClientSession : one async task per connected client
+
+  class SessionRegistry {
+    -sessions : ConcurrentDictionary<String, ClientSession>
+    +Add(username, session) : ClientSession?
+    +Remove(username, session) : bool
+    +Get(username) : ClientSession?
+    +IsOnline(username) : bool
+  }
+  note bottom of SessionRegistry
+    One session per user. Add returns the
+    session it replaced, which is sent
+    LOGGED_IN_ELSEWHERE and closed.
+  end note
+
+  class AuthService {
+    +RegisterAsync(request) : String
+    +EnrollDeviceAsync(request) : String
+    +LoginAsync(request, tlsCertificate)
+    +UpdateLastSeenAsync(username)
+  }
+
+  class DirectoryService {
+    +GetCertificateAsync(username) : CertResponse
+    +CreateGroupAsync(owner, request) : long
+    +GetGroupsAsync(username) : GroupsResponse
+    +GetGroupMembersAsync(username, groupId) : MembersResponse
+    +GetCertificatesAsync() : CertsResponse
+    +GetUsersAsync() : UsersResponse
+  }
+
+  class MessageRouter {
+    +StoreAsync(sender, type, request) : StoredMessage
+    +DeliverAsync(message : StoredMessage)
+    +DeliverPendingAsync(session)
+    +AcknowledgeAsync(username, messageId)
+    +PurgeDeliveredAsync(db, messageId?)
+  }
+  note bottom of MessageRouter
+    StoreAsync checks recipients, wrapped keys,
+    certificate fingerprints and the sender's
+    signature before saving. A broadcast keeps
+    only the key owners online now, unless
+    BroadcastToOfflineUsers is set.
+  end note
+
+  class CertificateAuthority {
+    +RootCertificatePem : String
+    +ServerCertificate : X509Certificate2
+    +SignCsr(csrPem, username) : X509Certificate2
+    +ValidateClientCertificate(certificate) : bool
+  }
+
+  class PasswordHasher {
+    +Hash(password) : String
+    +Verify(password, stored) : bool
+    +VerifyDummy(password)
+  }
+
+  class ClientConfigFile {
+    +Format : String
+    +Name : String?
+    +Host : String
+    +Port : int
+    +CaCertificate : String
+    +Create(options, caPem, boundPort)
+    +Write(directory) : String
+  }
+  note bottom of ClientConfigFile
+    securechat-server.json, written to the
+    data directory on every start.
+  end note
+
+  class ServerOptions {
+    +Port : int
+    +HostNames : String[]
+    +Name : String?
+    +PublicHost : String?
+    +PublicPort : int?
+    +DataDirectory : String
+    +BroadcastToOfflineUsers : bool
+  }
+
+  class ChatDbContext {
+    +Users
+    +Groups
+    +GroupMembers
+    +Messages
+    +MessageRecipients
+  }
+  note bottom of ChatDbContext : EF Core + PostgreSQL;\ntables in 08
+
+  ChatServer --> CertificateAuthority
+  ChatServer ..> ClientSession : creates
+  ChatServer ..> ClientConfigFile : writes
+  ChatServer --> ServerOptions
+  ClientConfigFile ..> ServerOptions
+  ClientSession --> SessionRegistry
+  ClientSession --> AuthService
+  ClientSession --> DirectoryService
+  ClientSession --> MessageRouter
+  AuthService --> CertificateAuthority
+  AuthService --> PasswordHasher
+  AuthService --> ChatDbContext
+  DirectoryService --> ChatDbContext
+  MessageRouter --> ChatDbContext
+  MessageRouter --> SessionRegistry
+  MessageRouter --> ServerOptions
+}
+
+ChatConnection ..> FrameCodec
+ClientSession ..> FrameCodec
+ChatClient ..> MessageCrypto
+ChatClient ..> MessageSigning
+MessageRouter ..> MessageSigning
+MessageRouter ..> CertificateFingerprint
+ChatClient ..> CertificateFingerprint
+ChatClient ..> SendMessageRequest
+ChatClient ..> DeliverMessage
+MessageRouter ..> SendMessageRequest
+MessageRouter ..> DeliverMessage
+
+@enduml
